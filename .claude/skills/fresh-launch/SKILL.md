@@ -21,7 +21,7 @@ Frameworkを掴んだまま → これが「再起動して更新」の状態。
   （`lsof -p <pid> | grep 'Framework.framework/Versions/<X>'`）。
 - **保留あり** = 「起動中版 ≠ Current」。
 - **落とし穴**: `Versions/` に古い版ディレクトリが残るのは前回更新の残骸。**複数ある=更新待ちではない**。
-  必ず「起動中版 vs Current」で比較する（別途行ったmacOSのブラウザ更新状態の調査で確立した判定方法）。
+  必ず「起動中版 vs Current」で比較する。
 - **メインPIDの取り方**: `pgrep -f "<app>/Contents/MacOS/"` の中から `--type=` の付く子プロセスを
   除いた1つ（ブラウザ本体プロセス）。
 
@@ -31,7 +31,7 @@ Frameworkを掴んだまま → これが「再起動して更新」の状態。
 `GoogleSoftwareUpdateAgent` と `ksadmin` は、新しい **Chrome Updater（Omaha 4 / `chrome/updater/*`）**
 への**互換シム**にすぎない。
 
-### 正しい叩き方（2026-08-11 実機検証で確立）
+### 正しい叩き方（実機で検証済み）
 
 ```sh
 # 実体パス。Current(シンボリックリンク)経由では実行しないこと(後述)
@@ -64,30 +64,30 @@ V="$(readlink "$HOME/Library/Application Support/Google/GoogleUpdater/Current")"
 アップデータ自身の更新**。しかも `GoogleUpdater/Current/…` 経由で実行すると
 **コピー元と先が同一**になり、`mac_setup.mm` が先にインストール先を削除 →
 `Copying app to '…/<ver>' failed` で終了コード15。結果 **`<ver>/` が消え `Current` がリンク切れ**し、
-ユーザー側の自動更新が停止する（2026-08-11 に実際に踏んだ）。
+ユーザー側の自動更新が停止する。
 
 - 復旧方法（実証済み）: **Google Chrome を普通に起動するだけ**。Chromeは起動時にアップデータの
   欠落を検出し、内蔵の `<Chrome.app>/Contents/Frameworks/Google Chrome Framework.framework/
   Versions/<v>/Helpers/GoogleUpdater.app` から自動で再インストールする
   （`ForceInstall … kSuccess`、launchd に `com.google.GoogleUpdater.wake` が再登録される）。
   チケットは `prefs.json` に残るので失われない。再インストール版はChrome内蔵のやや古い版になるが、
-  次の `--update-apps` でアップデータ自身が最新へ自己更新される（実際に 150→152 へ戻った）。
-- 教訓: **このアップデータのフラグを推測で叩かない**。バイナリの `strings` でスイッチ名を列挙し、
+  次の `--update-apps` でアップデータ自身が最新へ自己更新される。
+- **このアップデータのフラグを推測で叩かない**。バイナリの `strings` でスイッチ名を列挙し、
   Chromium の `chrome/updater/constants.h`（値とコメント）と `updater.cc`（どの App にディスパッチ
   されるか）で**意味を裏取りしてから**実行する。実在するスイッチ: `install` `update` `update-apps`
   `ondemand` `wake` `wake-all` `server` `handoff` `healthcheck` `recover` `uninstall` `force-install`
   `app-id` `system` `silent`。
 
-### 旧実装がなぜ動かなかったか（再発防止）
+### `GoogleSoftwareUpdateAgent` を使わない理由
 
-`GoogleSoftwareUpdateAgent -runMode oneshot -userInitiated YES` を使っていたが:
+`GoogleSoftwareUpdateAgent -runMode oneshot -userInitiated YES` はトリガとして使えない:
 
 1. エージェントは `GoogleUpdater --wake-all` を**切り離しで起動して0.01秒で自分は終了**する
-   シムなので、`pgrep -f GoogleSoftwareUpdateAgent` の完了待ちは**常に空振り**。
-   実測で `--timeout 300` 指定にもかかわらず**全体0.13秒**で `open` に到達していた。
+   シムなので、`pgrep -f GoogleSoftwareUpdateAgent` で完了を待っても**常に空振り**し、
+   更新を待たずにすぐ `open` に進んでしまう。
 2. `--wake-all` は**スロットル**され、チェック自体がスキップされることが多い:
    `check_for_updates_task.cc:51] Skipping UpdateAll: last update was 149 minutes ago. check_delay == 270`
-3. 結果、「更新なし」表示は *最新だった* のか *チェックしなかった* のか区別できない無意味な出力だった。
+3. そのため「更新なし」と出ても、*最新だった* のか *チェックしなかった* のか区別できない。
 
 ### 調査に使えるログ
 
@@ -115,8 +115,8 @@ V="$(readlink "$HOME/Library/Application Support/Google/GoogleUpdater/Current")"
   ユーザーの明示的合意のもとで行う（他チャンネルへの副作用を避けるため）。
 - set -e/-u 前提。`main_pid`/`running_version` は該当なしでも空を返して成功する作り。
 - **検証コマンドが無出力だったときは、結論を出す前に終了コードと標準エラーを必ず確認する。**
-  この検証中、存在しない `timeout` コマンドと `grep` のバイナリ判定の2回、
-  無出力を「異常」と誤読しかけた。
+  存在しない `timeout` コマンドを呼んだときや、`grep` が出力をバイナリと判定したときも無出力になり、
+  「異常」と誤読しやすい。
 - ブラウザの「終了したつもり」に注意。ウィンドウを閉じてもプロセスが残ることがあるので、
   実更新の前に `pgrep -lf "Contents/MacOS/Google Chrome"` で必ず確認する。
 

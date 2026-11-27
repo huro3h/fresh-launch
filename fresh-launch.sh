@@ -1,53 +1,47 @@
 #!/usr/bin/env bash
-# fresh-launch — Chrome系ブラウザを「起動前に最新化」してから開く。
-#
-# 目的: 利用中に出る「更新して再起動」を避ける。Chromeの更新実体は アップデータが
-# ディスク上のアプリ本体を更新する処理で、「再起動」は起動中プロセスを新本体に差し替える
-# だけ。よって【閉じている間に更新を当ててから起動】すれば、あの再起動UIは出ない。
-#
-#   fresh-launch.sh [options] <channel|appname>
-#     channel: stable | beta | dev | canary  (または "Google Chrome Dev" 等のフルアプリ名)
-#
-#   options:
-#     --status        更新保留の有無だけ表示(何も変更しない・開かない)
-#     --dry-run       実行内容を表示するだけ(更新も open もしない)
-#     --no-open       更新は当てるが起動はしない
-#     --force         他チャンネルが起動中でも更新を実行する(既定はスキップ)
-#     --timeout N     更新完了待ちの上限秒(既定 600)
-#     -h, --help
-#
-# 注意: 対象は Chrome系(Google Updater管理)のみ。Brave等(Sparkle方式)は非対応。
-# 注意: 更新は登録アプリ全部(=全チャンネル)に一括で当たる。個別更新はできない。
 set -euo pipefail
 
-# 新しい Chrome Updater (Omaha 4)。旧 GoogleSoftwareUpdateAgent は実処理を
-# こちらへ投げて即終了するだけのシムなので、本体を直接叩く。
 UPDATER_ROOT="$HOME/Library/Application Support/Google/GoogleUpdater"
 
-# 既知の Chrome系チャンネル(他チャンネル起動中の検出に使う)
 CHROME_APPS=("Google Chrome" "Google Chrome Beta" "Google Chrome Dev" "Google Chrome Canary")
 
 TIMEOUT=600
 DRY_RUN=0
 DO_OPEN=1
 FORCE=0
-MODE="launch"      # launch | status
+MODE="launch"
 TARGET=""
 
-usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() {
+  cat <<'USAGE'
+fresh-launch — Chrome系ブラウザを「起動前に最新化」してから開く。
 
-# チャンネル別名 → アプリ名
+  fresh-launch.sh [options] <channel|appname>
+    channel: stable | beta | dev | canary  (または "Google Chrome Dev" 等のフルアプリ名)
+
+  options:
+    --status        更新保留の有無だけ表示(何も変更しない・開かない)
+    --dry-run       実行内容を表示するだけ(更新も open もしない)
+    --no-open       更新は当てるが起動はしない
+    --force         他チャンネルが起動中でも更新を実行する(既定はスキップ)
+    --timeout N     更新完了待ちの上限秒(既定 600)
+    -h, --help
+
+注意: 対象は Chrome系(Google Updater管理)のみ。Brave等(Sparkle方式)は非対応。
+注意: 更新は登録アプリ全部(=全チャンネル)に一括で当たる。個別更新はできない。
+USAGE
+}
+
 resolve_app_name() {
   case "$1" in
     stable|chrome)              echo "Google Chrome" ;;
     beta)                       echo "Google Chrome Beta" ;;
     dev)                        echo "Google Chrome Dev" ;;
     canary)                     echo "Google Chrome Canary" ;;
-    *)                          echo "$1" ;;   # フルアプリ名をそのまま
+    *)                          echo "$1" ;;
   esac
 }
 
-# アプリ名 → アップデータ上の app id(更新結果の突き合わせに使う)
 app_id_for() {
   case "$1" in
     "Google Chrome")        echo "com.google.chrome" ;;
@@ -57,7 +51,6 @@ app_id_for() {
   esac
 }
 
-# アプリ名 → .app の絶対パス
 app_bundle() {
   local name="$1" p
   for p in "/Applications/$name.app" "$HOME/Applications/$name.app"; do
@@ -66,7 +59,6 @@ app_bundle() {
   return 1
 }
 
-# .app → メインFrameworkの Versions ディレクトリ(Current を持つもの)
 fw_versions_dir() {
   local app="$1" d
   for d in "$app/Contents/Frameworks/"*" Framework.framework/Versions"; do
@@ -75,10 +67,8 @@ fw_versions_dir() {
   return 1
 }
 
-# Current が指す版 = ディスク上の最新(=更新で張り替わる)
 staged_version() { readlink "$1/Current" 2>/dev/null || true; }
 
-# 起動中ならメインのブラウザプロセスPID(--type= の付く子プロセスは除外)
 main_pid() {
   local app="$1" p
   for p in $(pgrep -f "$app/Contents/MacOS/" 2>/dev/null || true); do
@@ -86,7 +76,6 @@ main_pid() {
   done
 }
 
-# 起動中プロセスが実際にロードしている Framework 版(通常1つ)
 running_version() {
   local pid="$1"
   [ -n "$pid" ] || return 0
@@ -95,7 +84,6 @@ running_version() {
     | grep -oE '[0-9][0-9.]+' | sort -u | tail -1
 }
 
-# 対象以外に起動中の Chrome系チャンネルがあれば、その名前を1行ずつ出す
 running_other_channels() {
   local target="$1" name bundle pid
   for name in "${CHROME_APPS[@]}"; do
@@ -107,9 +95,6 @@ running_other_channels() {
   return 0
 }
 
-# アップデータ本体の実体パス。
-# Current(シンボリックリンク)経由では実行しない — セットアップ系モードだと
-# コピー元と先が同一になり自壊するため、必ず実体の版ディレクトリを使う。
 updater_bin() {
   local v b
   v="$(readlink "$UPDATER_ROOT/Current" 2>/dev/null || true)"
@@ -119,14 +104,12 @@ updater_bin() {
   echo "$b"
 }
 
-# Braveなど非Chrome系のガード
 guard_supported() {
   case "$1" in
     *Brave*|*brave*) echo "error: '$1' は Google Updater管理外(Sparkle方式)のため非対応" >&2; return 1 ;;
   esac
 }
 
-# 状態を表示。戻り値: 0=停止中 / 1=起動中で最新 / 2=起動中で更新保留あり
 report_status() {
   local app="$1" bundle vd staged pid running
   bundle="$(app_bundle "$app")" || { echo "error: アプリが見つからない: $app" >&2; return 3; }
@@ -150,9 +133,6 @@ report_status() {
   return 1
 }
 
-# 登録アプリ全部の更新を「オンデマンド」で実行する。
-# --update-apps は同期実行(完了して終了する)なので、プロセス消滅の推測待ちは不要。
-# ※ --update は「アップデータ自身の更新」であって、これではない。叩くと環境を壊す。
 run_update() {
   local app_id="$1" bin out pid rc=0 deadline timed_out=0
   bin="$(updater_bin)" || {
@@ -183,7 +163,6 @@ run_update() {
     return 1
   fi
 
-  # 対象チャンネルの結果だけ拾う(出力にはNUL等が混ざるので grep -a)
   if [ -n "$app_id" ]; then
     if ! grep -aq "\"$app_id\": update completed successfully" "$out"; then
       echo "  ⚠ $app_id の更新完了行が出力に無い(rc=$rc)。ログ: $UPDATER_ROOT/updater.log"
@@ -206,14 +185,12 @@ launch_flow() {
   app_id="$(app_id_for "$app")"
 
   if [ -n "$pid" ]; then
-    # 起動中に本体更新を当てると、避けたいはずの再起動UIの原因になる。更新はしない。
     echo "既に起動中(pid $pid)。起動中の更新は行いません(再起動UIの原因になるため)。"
     report_status "$app" || true
     [ "$DO_OPEN" -eq 1 ] && { [ "$DRY_RUN" -eq 1 ] && echo "[dry-run] open -a \"$app\"" || open -a "$app"; }
     return 0
   fi
 
-  # 更新は全チャンネル一括で当たる。他チャンネルが開いていると、そちらに再起動UIが出る。
   others="$(running_other_channels "$app" | paste -sd, -)"
   if [ -n "$others" ]; then
     if [ "$FORCE" -eq 1 ]; then
@@ -244,7 +221,6 @@ launch_flow() {
     if [ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ]; then
       echo "更新適用: $before → $after"
     elif [ "$upd_rc" -ne 0 ]; then
-      # チェックを完走できていないので「最新」と断定してはいけない
       echo "⚠ 更新状態は不明(チェックを完了できなかった)。ディスク上: ${after:-$before}"
     else
       echo "更新なし(最新: ${after:-$before})"
@@ -261,7 +237,6 @@ launch_flow() {
   fi
 }
 
-# --- 引数解析 ---
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help)   usage; exit 0 ;;
